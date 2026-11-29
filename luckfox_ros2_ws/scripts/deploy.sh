@@ -30,26 +30,26 @@ root=/userdata/luckfox_learning
 stage=$("${device[@]}" shell "mkdir -p '$root' && mktemp -d '$root/release.XXXXXX'" | tr -d '\r')
 [[ "$stage" =~ ^/userdata/luckfox_learning/release\.[a-zA-Z0-9]+$ ]] || { echo "板端临时目录无效" >&2; exit 1; }
 "${device[@]}" push "$archive" "$stage/package.tar.gz"
-"${device[@]}" shell -T sh -s -- "$stage" <<'REMOTE'
-set -eu
-stage=$1
-cd "$stage"
-tar -xzf package.tar.gz
-rm package.tar.gz
+# Luckfox Buildroot 自带的 adbd 仅支持 PTY（不传回远端退出码），且 BusyBox tar 未编入 -z；
+# 因此用单条命令经 Python 标准库 tarfile 解包校验，并用显式成功标记确认真正部署完成。
+out=$("${device[@]}" shell "set -eu
+stage='$stage'
+root='$root'
+cd \"\$stage\"
+python3 -c 'import tarfile; tarfile.open(\"package.tar.gz\", \"r:gz\").extractall(\".\")'
+rm -f package.tar.gz
 test -f share/ament_index/resource_index/packages/luckfox_learning
 test -x lib/luckfox_learning/learning
-PYTHONPATH="$stage/python" python3 -c 'import luckfox_learning'
-# 原子替换软链接。传输中断时，之前启用的版本仍可运行。
-python3 - "$stage" <<'PY'
-from pathlib import Path
-import os
-import sys
-
-release = Path(sys.argv[1])
-link = release / ".activate"
-link.symlink_to(release)
-os.replace(link, release.parent / "current")
-PY
-REMOTE
+PYTHONPATH=\"\$stage/python\" python3 -c 'import luckfox_learning'
+python3 -c 'import os, pathlib, sys; r = pathlib.Path(sys.argv[1]); l = r / \".activate\"; l.symlink_to(r); os.replace(l, r.parent / \"current\")' \"\$stage\"
+for old in \"\$root\"/release.*; do
+    [ \"\$old\" = \"\$stage\" ] || rm -rf \"\$old\"
+done
+echo __DEPLOY_OK__" | tr -d '\r')
+printf '%s\n' "$out"
+case "$out" in
+    *__DEPLOY_OK__*) ;;
+    *) echo "板端解包或校验失败！" >&2; exit 1 ;;
+esac
 echo "部署成功。板上加载 ROS 2 环境后执行："
 echo '. /userdata/luckfox_learning/current/setup.sh && ros2 run luckfox_learning learning'
